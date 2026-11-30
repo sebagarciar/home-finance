@@ -132,14 +132,66 @@ export interface AttentionTxnRef {
 }
 export type AttentionItem =
   | { kind: "stale_balance"; key: string; account_id: number; account_name: string; currency: string;
-      current_balance: string; updated_on: string | null; age_days: number | null }
+      current_balance: string; updated_on: string | null; age_days: number | null;
+      bank_suggestion: { amount: string; currency: string; as_of: string | null } | null }
   | { kind: "statement_missing"; key: string; account_id: number; account_name: string;
       month: string; email_rows: number }
   | { kind: "transfer_pair"; key: string; currency: string; amount: string;
       out: AttentionTxnRef; in: AttentionTxnRef }
   | { kind: "uncategorized"; key: string; count: number; since: string; category: string }
   | { kind: "stale_price"; key: string; holding_id: number; ticker: string; currency: string;
-      manual_price: string | null; last_priced_on: string | null };
+      manual_price: string | null; last_priced_on: string | null }
+  | { kind: "bank_consent"; key: string; connection_id: number; institution: string;
+      valid_until: string | null; days_left: number | null; ended: boolean }
+  | { kind: "bank_sync_failing"; key: string; connection_id: number; institution: string;
+      last_success_at: string | null; last_error: string | null };
+
+/** Bank sync (PSD2 aggregator). `configured: false` hides the whole feature. */
+export interface BankSuggestion {
+  amount: string;
+  currency: string;
+  as_of: string | null;
+  type: string | null;
+  current_balance: string;
+}
+export interface BankRemoteAccount {
+  id: number;
+  remote_name: string;
+  currency: string;
+  iban_masked: string | null;
+  account_id: number | null;
+  account_name: string | null;
+  sync_from: string | null;
+  balance_suggestion: BankSuggestion | null;
+}
+export interface BankConnection {
+  id: number;
+  institution: string;
+  country: string;
+  status: "active" | "expired" | "revoked" | "error";
+  valid_until: string | null;
+  last_run_at: string | null;
+  last_ok: boolean | null;
+  last_success_at: string | null;
+  last_error: string | null;
+  retry_after: string | null;
+  accounts: BankRemoteAccount[];
+}
+export interface BankSyncStatus {
+  configured: boolean;
+  institutions: string[];
+  times: string[];
+  connections: BankConnection[];
+}
+export interface BankSyncResult {
+  connection_id: number;
+  institution: string;
+  ok: boolean;
+  imported: number;
+  skipped: number;
+  archived_email: number;
+  error: string | null;
+}
 
 export interface AttentionResponse {
   items: AttentionItem[];
@@ -704,6 +756,31 @@ export const api = {
         method: "POST",
       }),
     emailStatus: () => request<EmailSyncStatus>("/import/email/status"),
+  },
+  bankSync: {
+    status: () => request<BankSyncStatus>("/bank-sync/status"),
+    connect: (institution: string) =>
+      request<{ id: number; url: string }>("/bank-sync/connections", {
+        method: "POST",
+        body: JSON.stringify({ institution, country: "ES" }),
+      }),
+    callback: (url: string) =>
+      request<BankConnection>("/bank-sync/callback", {
+        method: "POST",
+        body: JSON.stringify({ url }),
+      }),
+    mapAccount: (connId: number, remoteId: number, accountId: number | null) =>
+      request<{ ok: boolean }>(`/bank-sync/connections/${connId}/accounts/${remoteId}`, {
+        method: "PUT",
+        body: JSON.stringify({ account_id: accountId }),
+      }),
+    sync: (connectionId?: number) =>
+      request<{ results: BankSyncResult[]; connections: BankConnection[] }>("/bank-sync/sync", {
+        method: "POST",
+        body: JSON.stringify({ connection_id: connectionId ?? null }),
+      }),
+    disconnect: (connId: number) =>
+      request<void>(`/bank-sync/connections/${connId}`, { method: "DELETE" }),
   },
 };
 

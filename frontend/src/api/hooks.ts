@@ -23,6 +23,7 @@ export const queryKeys = {
   performance: () => ['performance'] as const,
   attention: () => ['attention'] as const,
   emailSyncStatus: () => ['import', 'emailStatus'] as const,
+  bankSync: () => ['bank-sync'] as const,
   accounts: () => ['accounts'] as const,
   categories: () => ['categories'] as const,
   transactions: (params: TxnParams) => ['transactions', params] as const,
@@ -43,6 +44,14 @@ export function useEmailSyncStatus() {
   return useQuery({
     queryKey: queryKeys.emailSyncStatus(),
     queryFn: () => api.import.emailStatus(),
+    refetchInterval: 60_000,
+  })
+}
+
+export function useBankSync() {
+  return useQuery({
+    queryKey: queryKeys.bankSync(),
+    queryFn: () => api.bankSync.status(),
     refetchInterval: 60_000,
   })
 }

@@ -207,6 +207,10 @@ input:focus, select:focus {
   padding: 10px 0;
   border-bottom: 1px solid var(--surface-divider);
 }
+.sheet-balance-row { flex-wrap: wrap; }
+.sheet-balance-suggest { flex-basis: 100%; font-size: 12px; }
+.sheet-bank { display: flex; flex-direction: column; gap: 4px; padding-bottom: 8px; }
+.sheet-bank select { padding: 6px 8px; font-size: 13px; }
 .sheet-balance-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 14px; }
 .sheet-balance-name .muted, .sheet-balance-name .stale { font-size: 12px; }
 .sheet-balance-name .stale { color: var(--pending-text); }

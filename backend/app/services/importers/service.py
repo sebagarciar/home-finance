@@ -17,11 +17,20 @@ from ..fx import to_base
 from .base import ParsedTxn
 
 
-def compute_dedup_hash(account_id: int, parsed: ParsedTxn, normalized: str) -> str:
+def compute_content_hash(account_id: int, parsed: ParsedTxn, normalized: str) -> str:
     # amount * 10000 to fold Numeric(18,4) into an integer-stable string
     amount_cents = int((parsed.amount * Decimal(10000)).to_integral_value())
     payload = f"{account_id}|{parsed.date.isoformat()}|{amount_cents}|{normalized}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def compute_dedup_hash(account_id: int, parsed: ParsedTxn, normalized: str) -> str:
+    """Identity of a row. Source-provided ids win over content, so sync stays
+    idempotent when a bank edits a description or date between fetches."""
+    if parsed.external_id:
+        payload = f"{account_id}|ext|{parsed.external_id}"
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return compute_content_hash(account_id, parsed, normalized)
 
 
 @dataclass
@@ -30,6 +39,8 @@ class ImportPreview:
     normalized: str
     dedup_hash: str
     is_duplicate: bool
+    # True only when the row already exists in the DB (vs. a repeat inside this batch).
+    in_db: bool = False
 
 
 @dataclass
@@ -46,12 +57,20 @@ def preview_import(db: Session, account_id: int, parsed_rows: list[ParsedTxn]) -
     for p in parsed_rows:
         normalized = normalize_description(p.raw_description)
         h = compute_dedup_hash(account_id, p, normalized)
+        hashes = [h]
+        if p.external_id:
+            # Rows imported before ids were used (statements, emails, the first
+            # one-off bank import) carry the content hash: still a duplicate.
+            hashes.append(compute_content_hash(account_id, p, normalized))
         existing = db.execute(
-            select(Transaction.id).where(Transaction.dedup_hash == h)
+            select(Transaction.id).where(Transaction.dedup_hash.in_(hashes)).limit(1)
         ).scalar_one_or_none()
         is_dup = existing is not None or h in seen_in_batch
         seen_in_batch.add(h)
-        previews.append(ImportPreview(parsed=p, normalized=normalized, dedup_hash=h, is_duplicate=is_dup))
+        previews.append(ImportPreview(
+            parsed=p, normalized=normalized, dedup_hash=h, is_duplicate=is_dup,
+            in_db=existing is not None,
+        ))
     return previews
 
 

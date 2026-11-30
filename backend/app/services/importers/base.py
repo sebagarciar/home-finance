@@ -22,6 +22,10 @@ class ParsedTxn:
     currency: str
     raw_description: str
     txn_type: TxnType
+    # Stable id from the source ("<provider>:<ref>"), set by bank-sync adapters.
+    # When present the dedup hash uses it instead of the content, so a row whose
+    # description or date shifts between fetches is still recognised.
+    external_id: str | None = None
 
 
 class Parser(ABC):

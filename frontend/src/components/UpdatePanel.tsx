@@ -3,10 +3,11 @@
 // jump to statement import.
 import { useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { api, type Account } from '../api/client'
-import { queryKeys, useAccounts, useEmailSyncStatus } from '../api/hooks'
+import { api, type Account, type BankConnection } from '../api/client'
+import { queryKeys, useAccounts, useBankSync, useEmailSyncStatus } from '../api/hooks'
+import { BankLink } from './BankLink'
 import { useCurrency } from '../lib/currency'
-import { fmtNative } from '../lib/format'
+import { fmtNative, shortDate } from '../lib/format'
 import { useNav } from '../lib/nav'
 
 // "8 min ago" / "3 h ago" / "2 d ago" for the last-sync line.
@@ -30,6 +31,16 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
   const { mask, privacy } = useCurrency()
   const accounts = (useAccounts().data ?? []).filter(tracked)
   const syncStatus = useEmailSyncStatus().data
+  const bank = useBankSync().data
+  const allAccounts = useAccounts().data ?? []
+  // Bank-reported balances that differ from ours, by app account (one-click accept).
+  const suggestions = new Map(
+    (bank?.connections ?? []).flatMap((c) =>
+      c.accounts.flatMap((a) => (a.account_id != null && a.balance_suggestion ? [[a.account_id, a.balance_suggestion] as const] : [])),
+    ),
+  )
+  const [bankBusy, setBankBusy] = useState(false)
+  const [bankMsg, setBankMsg] = useState<string | null>(null)
 
   const [values, setValues] = useState<Record<number, string>>({})
   const [saving, setSaving] = useState(false)
@@ -89,6 +100,37 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
     }
   }
 
+  const acceptBankBalance = async (accountId: number, amount: string) => {
+    await api.accounts.setBalance(accountId, amount)
+    await Promise.all(
+      [['networth'], queryKeys.accounts(), queryKeys.attention(), queryKeys.bankSync()].map((queryKey) =>
+        qc.invalidateQueries({ queryKey }),
+      ),
+    )
+  }
+
+  const syncBanks = async () => {
+    setBankBusy(true)
+    setBankMsg(null)
+    try {
+      const r = await api.bankSync.sync()
+      const n = r.results.reduce((t, x) => t + x.imported, 0)
+      const failed = r.results.filter((x) => !x.ok)
+      setBankMsg(failed.length > 0
+        ? `${failed.map((f) => `${f.institution}: ${f.error ?? 'failed'}`).join(' · ')}`
+        : n > 0 ? `Imported ${n} new ${n === 1 ? 'transaction' : 'transactions'}.` : 'Up to date: no new transactions.')
+      await Promise.all(
+        [['transactions'], ['spending'], ['networth'], queryKeys.attention(), queryKeys.bankSync()].map((queryKey) =>
+          qc.invalidateQueries({ queryKey }),
+        ),
+      )
+    } catch (err) {
+      setBankMsg(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBankBusy(false)
+    }
+  }
+
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <aside className="sheet" role="dialog" aria-label="Update" onClick={(e) => e.stopPropagation()}>
@@ -125,6 +167,19 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
                       />
                       <span className="muted">{a.native_currency}</span>
                     </span>
+                    {suggestions.has(a.id) && (
+                      <span className="muted sheet-balance-suggest">
+                        Bank says {mask(fmtNative(suggestions.get(a.id)!.amount, suggestions.get(a.id)!.currency))}
+                        {suggestions.get(a.id)!.as_of ? ` as of ${shortDate(suggestions.get(a.id)!.as_of!)}` : ''}{' '}
+                        <button
+                          type="button"
+                          className="link-btn"
+                          onClick={() => acceptBankBalance(a.id, suggestions.get(a.id)!.amount)}
+                        >
+                          use this
+                        </button>
+                      </span>
+                    )}
                   </label>
                 )
               })}
@@ -169,7 +224,64 @@ export function UpdatePanel({ onClose }: { onClose: () => void }) {
             </p>
           )}
         </section>
+        {bank?.configured && (
+          <section className="sheet-section">
+            <h3>Banks</h3>
+            {bank.connections.length === 0 && <p className="muted">No bank linked yet.</p>}
+            {bank.connections.map((c) => (
+              <BankRow key={c.id} c={c} accounts={allAccounts} />
+            ))}
+            <div className="sheet-actions start">
+              <button className="btn" onClick={syncBanks} disabled={bankBusy || bank.connections.length === 0}>
+                {bankBusy ? 'Syncing…' : 'Sync banks'}
+              </button>
+              {bank.institutions
+                .filter((i) => !bank.connections.some((c) => c.institution === i))
+                .map((i) => <BankLink key={i} institution={i} label={`Connect ${i}`} />)}
+            </div>
+            {bankMsg && <p className="muted">{bankMsg}</p>}
+            {bank.times.length > 0 && <p className="muted">Auto-sync at {bank.times.join(', ')}</p>}
+          </section>
+        )}
       </aside>
+    </div>
+  )
+}
+
+function BankRow({ c, accounts }: { c: BankConnection; accounts: Account[] }) {
+  const qc = useQueryClient()
+  const status = c.status === 'active'
+    ? c.last_ok === false
+      ? `last sync failed${c.last_run_at ? ` ${ago(c.last_run_at)}` : ''}: ${c.last_error ?? 'unknown error'}`
+      : c.last_success_at ? `synced ${ago(c.last_success_at)}` : 'not synced yet'
+    : c.status === 'expired' || c.status === 'revoked' ? 'connection ended' : `error: ${c.last_error ?? ''}`
+  return (
+    <div className="sheet-bank">
+      <div>
+        <strong>{c.institution}</strong>{' '}
+        <span className={c.status === 'active' && c.last_ok !== false ? 'muted' : 'stale'}>
+          {status}
+          {c.valid_until ? ` · consent until ${shortDate(c.valid_until)}` : ''}
+        </span>
+      </div>
+      {c.accounts.map((a) => (
+        <label key={a.id} className="sheet-balance-row">
+          <span className="sheet-balance-name">
+            <span>{a.remote_name} {a.currency}{a.iban_masked ? ` ${a.iban_masked}` : ''}</span>
+          </span>
+          <select
+            value={a.account_id ?? ''}
+            onChange={async (e) => {
+              await api.bankSync.mapAccount(c.id, a.id, e.target.value ? Number(e.target.value) : null)
+              await qc.invalidateQueries({ queryKey: queryKeys.bankSync() })
+            }}
+          >
+            <option value="">not synced</option>
+            {accounts.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+          </select>
+        </label>
+      ))}
+      {c.status !== 'active' && <BankLink institution={c.institution} />}
     </div>
   )
 }

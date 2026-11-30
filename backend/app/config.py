@@ -59,6 +59,21 @@ class Settings(BaseSettings):
     # up and the machine awake — a slot missed while asleep/off runs on the next wake.
     email_sync_times: str = ""
 
+    # Bank sync (PSD2 aggregator). Server-side only; unset = feature off (endpoints
+    # return 503, the scheduler does nothing). The private key lives outside the
+    # repo (e.g. ~/.config/home_finance/eb.key, chmod 600).
+    bank_sync_provider: str = ""
+    enablebanking_app_id: str | None = None
+    enablebanking_key_path: str | None = None
+    # Must be whitelisted in the provider's control panel and be HTTPS.
+    enablebanking_redirect_url: str = "https://localhost:8443/bank-sync/callback"
+    # Two slots by default: keeps unattended fetches under banks' ~4/day limit.
+    bank_sync_times: str = "08:00,20:00"
+    # Comma-separated, case-insensitive substrings of a description. Synced rows that
+    # match are dated the 1st of their month (e.g. rent paid on varying days but
+    # kept on the 1st in the books). Empty = off.
+    bank_sync_first_of_month: str = ""
+
     # Auth — change these via .env in production
     app_username: str = "home"
     app_password: str = "home_finance"

@@ -12,16 +12,26 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from ...models import Account, AccountType, Holding, PriceCacheEntry, Transaction
+from ...models import (
+    Account,
+    AccountType,
+    BankConnection,
+    BankConnectionAccount,
+    Holding,
+    PriceCacheEntry,
+    Transaction,
+)
 
 STALE_BALANCE_DAYS = 30
+BANK_CONSENT_WARN_DAYS = 14
+BANK_SYNC_STALE_HOURS = 48
 STALE_PRICE_CACHE_DAYS = 7
 STALE_MANUAL_PRICE_DAYS = 30
 UNCATEGORIZED_WINDOW_DAYS = 183  # ~6 months, same horizon as "spend vs usual"
@@ -32,7 +42,9 @@ FALLBACK_CATEGORY = "Other"
 
 @dataclass
 class Item:
-    kind: str  # stale_balance | statement_missing | uncategorized | transfer_pair | stale_price
+    # stale_balance | statement_missing | uncategorized | transfer_pair | stale_price
+    # | bank_consent | bank_sync_failing
+    kind: str
     key: str
     data: dict[str, Any] = field(default_factory=dict)
 
@@ -58,6 +70,7 @@ def stale_balances(db: Session, today: date) -> list[Item]:
             kind="stale_balance",
             key=f"stale_balance:{a.id}:{updated.isoformat() if updated else 'never'}",
             data={
+                "bank_suggestion": _bank_suggestion(db, a),
                 "account_id": a.id,
                 "account_name": a.name,
                 "currency": a.native_currency,
@@ -67,6 +80,27 @@ def stale_balances(db: Session, today: date) -> list[Item]:
             },
         ))
     return items
+
+
+def _bank_suggestion(db: Session, a: Account) -> dict[str, Any] | None:
+    """The bank-reported balance for this account, when it differs from ours.
+    Shown with its date and accepted with one click; never written automatically."""
+    ra = db.execute(
+        select(BankConnectionAccount)
+        .where(
+            BankConnectionAccount.account_id == a.id,
+            BankConnectionAccount.balance_amount.is_not(None),
+            BankConnectionAccount.balance_currency == a.native_currency,
+        )
+        .order_by(BankConnectionAccount.balance_fetched_at.desc())
+    ).scalars().first()
+    if ra is None or ra.balance_amount == a.current_balance:
+        return None
+    return {
+        "amount": str(ra.balance_amount),
+        "currency": ra.balance_currency,
+        "as_of": ra.balance_as_of.isoformat() if ra.balance_as_of else None,
+    }
 
 
 def missing_statements(db: Session, today: date) -> list[Item]:
@@ -225,7 +259,66 @@ def stale_prices(db: Session, today: date) -> list[Item]:
     return items
 
 
-CHECKS = (stale_balances, missing_statements, transfer_pairs, uncategorized, stale_prices)
+def _aware(dt: datetime) -> datetime:
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt
+
+
+def bank_consents(db: Session, today: date) -> list[Item]:
+    """A bank consent that ends within 14 days, or already ended. The fix is a
+    reconnect (the bank's SCA again). The key embeds `valid_until`, so a
+    dismissal resurfaces once the connection is renewed and later nears expiry."""
+    items: list[Item] = []
+    for c in db.execute(
+        select(BankConnection).where(BankConnection.status != "pending").order_by(BankConnection.id)
+    ).scalars():
+        valid = _aware(c.valid_until).date() if c.valid_until else None
+        days_left = (valid - today).days if valid else None
+        ended = c.status in ("expired", "revoked") or (days_left is not None and days_left < 0)
+        if not ended and (days_left is None or days_left > BANK_CONSENT_WARN_DAYS):
+            continue
+        items.append(Item(
+            kind="bank_consent",
+            key=f"bank_consent:{c.id}:{valid.isoformat() if valid else 'none'}:{c.status}",
+            data={
+                "connection_id": c.id,
+                "institution": c.institution,
+                "valid_until": valid.isoformat() if valid else None,
+                "days_left": days_left,
+                "ended": ended,
+            },
+        ))
+    return items
+
+
+def bank_sync_failing(db: Session, today: date) -> list[Item]:
+    """An active connection with no successful sync for over 48 hours (an ended
+    consent is reported by `bank_consents` instead)."""
+    now = datetime.now(UTC)
+    items: list[Item] = []
+    for c in db.execute(
+        select(BankConnection).where(BankConnection.status.in_(("active", "error")))
+        .order_by(BankConnection.id)
+    ).scalars():
+        ref = _aware(c.last_success_at or c.created_at)
+        if now - ref <= timedelta(hours=BANK_SYNC_STALE_HOURS):
+            continue
+        items.append(Item(
+            kind="bank_sync_failing",
+            key=f"bank_sync_failing:{c.id}:{ref.date().isoformat()}",
+            data={
+                "connection_id": c.id,
+                "institution": c.institution,
+                "last_success_at": c.last_success_at.isoformat() if c.last_success_at else None,
+                "last_error": c.last_error,
+            },
+        ))
+    return items
+
+
+CHECKS = (
+    stale_balances, missing_statements, transfer_pairs, uncategorized, stale_prices,
+    bank_consents, bank_sync_failing,
+)
 
 
 def collect(db: Session, today: date | None = None) -> list[Item]:

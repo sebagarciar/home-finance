@@ -289,3 +289,71 @@ def test_migration_up_and_down(tmp_path: Path):
     assert "attention_dismissals" in tables()
     run("downgrade", "e5f6a7b8c9d0")
     assert "attention_dismissals" not in tables()
+
+
+# ── bank sync ────────────────────────────────────────────────────────────────
+
+def _bank_conn(db, **kw):
+    from app.models import BankConnection
+
+    c = BankConnection(provider="stub", institution="Revolut", country="ES", status="active", **kw)
+    db.add(c)
+    db.commit()
+    return c
+
+
+def test_bank_consent_flags_expiring_and_ended_only(db):
+    now = datetime.now(UTC)
+    far = _bank_conn(db, valid_until=now + timedelta(days=90), last_success_at=now)
+    soon = _bank_conn(db, valid_until=now + timedelta(days=10), last_success_at=now)
+    gone = _bank_conn(db, valid_until=now + timedelta(days=60), last_success_at=now)
+    gone.status = "expired"
+    db.commit()
+    items = checks.bank_consents(db, now.date())
+    assert {i.data["connection_id"] for i in items} == {soon.id, gone.id}
+    assert far.id not in {i.data["connection_id"] for i in items}
+    by = {i.data["connection_id"]: i.data for i in items}
+    assert by[soon.id]["ended"] is False and by[gone.id]["ended"] is True
+
+
+def test_bank_consent_key_changes_after_renewal(db):
+    now = datetime.now(UTC)
+    c = _bank_conn(db, valid_until=now + timedelta(days=5), last_success_at=now)
+    first = checks.bank_consents(db, now.date())[0].key
+    c.valid_until = now + timedelta(days=170)
+    db.commit()
+    assert checks.bank_consents(db, now.date()) == []
+    c.valid_until = now + timedelta(days=5)
+    db.commit()
+    assert checks.bank_consents(db, now.date())[0].key == first  # same state, same key
+
+
+def test_bank_sync_failing_after_48_hours(db):
+    now = datetime.now(UTC)
+    ok = _bank_conn(db, valid_until=now + timedelta(days=90), last_success_at=now - timedelta(hours=5))
+    bad = _bank_conn(db, valid_until=now + timedelta(days=90),
+                     last_success_at=now - timedelta(hours=60))
+    bad.last_error = "boom"
+    db.commit()
+    items = checks.bank_sync_failing(db, now.date())
+    assert [i.data["connection_id"] for i in items] == [bad.id]
+    assert items[0].data["last_error"] == "boom"
+    assert ok.id not in [i.data["connection_id"] for i in items]
+
+
+def test_stale_balance_carries_bank_suggestion(db):
+    from app.models import BankConnectionAccount
+
+    a = _account(db)
+    a.current_balance = Decimal("-293.62")
+    a.balance_updated_at = datetime(2026, 8, 1, tzinfo=UTC)
+    c = _bank_conn(db, valid_until=datetime.now(UTC) + timedelta(days=90))
+    c.accounts = [BankConnectionAccount(
+        remote_id="r", currency=a.native_currency, account_id=a.id,
+        balance_amount=Decimal("87.49"), balance_currency=a.native_currency,
+        balance_as_of=date(2026, 11, 27),
+    )]
+    db.commit()
+    item = checks.stale_balances(db, TODAY)[0]
+    assert item.data["bank_suggestion"] == {
+        "amount": "87.4900", "currency": a.native_currency, "as_of": "2026-11-27"}

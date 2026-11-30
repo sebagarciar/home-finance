@@ -1,6 +1,7 @@
 from .accounts import Account, AccountType
 from .assumptions import Assumptions
 from .attention import AttentionDismissal
+from .bank_sync import BankConnection, BankConnectionAccount
 from .categories import Category, CategoryRule, RuleSource
 from .email_sync import EmailSyncStatus
 from .fx import FxRate
@@ -16,6 +17,8 @@ __all__ = [
     "AccountType",
     "Assumptions",
     "AttentionDismissal",
+    "BankConnection",
+    "BankConnectionAccount",
     "Category",
     "EmailSyncStatus",
     "CategoryRule",

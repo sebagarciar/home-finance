@@ -9,6 +9,7 @@ import { queryKeys, useAttention } from '../api/hooks'
 import { useCurrency } from '../lib/currency'
 import { fmtNative, shortDate } from '../lib/format'
 import { useNav } from '../lib/nav'
+import { BankLink } from './BankLink'
 
 type Of<K extends AttentionItem['kind']> = Extract<AttentionItem, { kind: K }>
 
@@ -62,6 +63,10 @@ export function NeedsAttention() {
               return <Uncategorized key={item.key} item={item} dismiss={dismiss} />
             case 'stale_price':
               return <StalePrice key={item.key} item={item} refresh={refresh} dismiss={dismiss} />
+            case 'bank_consent':
+              return <BankConsent key={item.key} item={item} dismiss={dismiss} />
+            case 'bank_sync_failing':
+              return <BankSyncFailing key={item.key} item={item} refresh={refresh} dismiss={dismiss} />
           }
         })}
       </div>
@@ -166,6 +171,19 @@ function StaleBalance({ item, refresh, dismiss }: { item: Of<'stale_balance'>; r
         : 'Never set. Net worth and runway use it.'}
       onDismiss={() => dismiss(item.key)}
     >
+      {item.bank_suggestion && (
+        <button
+          className="btn"
+          onClick={async () => {
+            await api.accounts.setBalance(item.account_id, item.bank_suggestion!.amount)
+            await refresh(['networth'], ['accounts'], queryKeys.bankSync())
+          }}
+          title="Bank-reported balance"
+        >
+          Bank says {mask(fmtNative(item.bank_suggestion.amount, item.bank_suggestion.currency))}
+          {item.bank_suggestion.as_of ? ` (${shortDate(item.bank_suggestion.as_of)})` : ''}: use
+        </button>
+      )}
       <InlineAmount
         currency={item.currency}
         placeholder={mask(String(Number(item.current_balance)))}
@@ -259,6 +277,47 @@ function StalePrice({ item, refresh, dismiss }: { item: Of<'stale_price'>; refre
           await refresh(['holdings'], ['networth'], ['performance'])
         }}
       />
+    </Row>
+  )
+}
+
+function BankConsent({ item, dismiss }: { item: Of<'bank_consent'>; dismiss: Dismiss }) {
+  return (
+    <Row
+      title={<><strong>{item.institution}</strong> {item.ended ? 'connection has ended' : 'connection ends soon'}</>}
+      detail={item.ended
+        ? 'Sync is paused until you reconnect (approve at the bank again). Statement and email import still work.'
+        : `Ends ${item.valid_until ? shortDate(item.valid_until) : 'soon'} (${item.days_left} days). Reconnect before then to keep syncing.`}
+      onDismiss={() => dismiss(item.key)}
+    >
+      <BankLink institution={item.institution} />
+    </Row>
+  )
+}
+
+function BankSyncFailing({ item, refresh, dismiss }: { item: Of<'bank_sync_failing'>; refresh: Refresh; dismiss: Dismiss }) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <Row
+      title={<><strong>{item.institution}</strong> hasn&rsquo;t synced in over 2 days</>}
+      detail={item.last_error ?? 'No error recorded. The backend may have been off or the Mac asleep.'}
+      onDismiss={() => dismiss(item.key)}
+    >
+      <button
+        className="btn"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true)
+          try {
+            await api.bankSync.sync(item.connection_id)
+            await refresh(['transactions'], ['spending'], queryKeys.bankSync())
+          } finally {
+            setBusy(false)
+          }
+        }}
+      >
+        {busy ? 'Syncing…' : 'Sync now'}
+      </button>
     </Row>
   )
 }

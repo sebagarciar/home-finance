@@ -1,6 +1,6 @@
 # Bank sync for Spanish accounts (Santander ES, Revolut)
 
-Status: **plan, not approved.** No production code until the spike passes go/no-go.
+Status: **built (27–29 Nov 2026).** Spike passed for both banks (go); phases 0–4b are implemented and running. Phase 5 (retire email ingest) waits for a few clean weeks. Results: Revolut and Santander ES link with a personal PSU, 180-day consent, stable `entry_reference`, ~90 days of history after the first hour, category hit rate within the limit (Other 1.6% vs 1.6%). Santander's booked months do not equal the statements exactly (the API has ~31 extra small rows over 7 months; booking date matches the statement date on 90.6% of rows), so overlap is handled by rules, not equality. See CLAUDE.md → "Bank sync" for how it works now.
 
 **Decided (27 Nov 2026):**
 - **Balances:** suggest, one click. The sync fetches the bank-reported balance. The Update panel and Needs attention show it with its date, and you accept it with one click. `current_balance` stays manual-owned and is never auto-written.

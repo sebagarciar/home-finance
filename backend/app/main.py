@@ -12,6 +12,7 @@ from .routers import (
     assumptions,
     attention,
     auth,
+    bank_sync,
     categories,
     forecast,
     fx,
@@ -27,6 +28,7 @@ from .routers import (
     transactions,
 )
 from .seeds.defaults import seed
+from .services.bank_sync.scheduler import start_bank_sync
 from .services.email_ingest.scheduler import start_email_sync
 
 
@@ -37,10 +39,10 @@ async def lifespan(app: FastAPI):
     upgrade_to_head()
     with SessionLocal() as db:
         seed(db)
-    sync_task = start_email_sync()
+    sync_tasks = [t for t in (start_email_sync(), start_bank_sync()) if t is not None]
     yield
-    if sync_task is not None:
-        sync_task.cancel()
+    for task in sync_tasks:
+        task.cancel()
 
 
 def create_app() -> FastAPI:
@@ -58,6 +60,7 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(fx.router, dependencies=_protected)
     app.include_router(imports.router, dependencies=_protected)
+    app.include_router(bank_sync.router, dependencies=_protected)
     app.include_router(transactions.router, dependencies=_protected)
     app.include_router(accounts.router, dependencies=_protected)
     app.include_router(categories.router, dependencies=_protected)
